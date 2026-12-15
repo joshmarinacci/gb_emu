@@ -428,6 +428,17 @@ fn named_addr(addr: u16, gb: &GBState) -> String {
 }
 
 impl Op {
+    /// Clock cycles this op will take, given the current flags.
+    /// `cycles` is the cost when a conditional branch is taken.
+    pub(crate) fn cycles_for(&self, gb: &GBState) -> u16 {
+        match &self.typ {
+            Jump(AbsoluteCond(cond, _)) if !cond.get_value(gb) => 12,
+            Jump(RelativeCond(cond, _)) if !cond.get_value(gb) => 8,
+            Call(CallCondU16(cond)) if !cond.get_value(gb) => 12,
+            Call(RetCond(cond)) if !cond.get_value(gb) => 8,
+            _ => self.cycles,
+        }
+    }
     pub fn to_asm(&self) -> String {
         match &self.typ {
             Noop() => "NOOP".to_string(),
@@ -586,11 +597,17 @@ impl OpTable {
         match dst {
             DstR8(_) => {}
             AddrDst(_) => cycles += 4,
-            Dst8::HiMemIm8() => len += 1,
-            Dst8::HiMemR8(_) => {}
-            Dst8::MemIm16() => len += 2,
-            Dst8::MemWithInc(_) => {}
-            Dst8::MemWithDec(_) => {}
+            Dst8::HiMemIm8() => {
+                len += 1;
+                cycles += 8;
+            }
+            Dst8::HiMemR8(_) => cycles += 4,
+            Dst8::MemIm16() => {
+                len += 2;
+                cycles += 12;
+            }
+            Dst8::MemWithInc(_) => cycles += 4,
+            Dst8::MemWithDec(_) => cycles += 4,
         }
         self.add(Op {
             code,
@@ -616,10 +633,19 @@ impl OpTable {
         self.ops.get(code)
     }
     fn bitop(&mut self, code: u16, bop: BitOps) {
+        let cycles = match bop {
+            // only reads memory
+            BIT(_, AddrDst(_)) => 12,
+            // reads memory, then writes it back
+            RES(_, AddrDst(_)) | SET(_, AddrDst(_)) | RLC(AddrDst(_)) | RRC(AddrDst(_))
+            | RL(AddrDst(_)) | RR(AddrDst(_)) | SLA(AddrDst(_)) | SRA(AddrDst(_))
+            | SRL(AddrDst(_)) | SWAP(AddrDst(_)) => 16,
+            _ => 8,
+        };
         self.add(Op {
             code,
             len: 2,
-            cycles: 8,
+            cycles,
             typ: BitOp(bop),
         });
     }
@@ -710,7 +736,7 @@ fn test_op_f8() {
 }
 
 #[test]
-fn test_op_lengths_match_reference() {
+fn test_op_table_matches_reference() {
     let json = std::fs::read_to_string("./resources/opcodes.json").unwrap();
     let reference: serde_json::Value = serde_json::from_str(&json).unwrap();
     let op_table = make_op_table();
@@ -723,7 +749,21 @@ fn test_op_lengths_match_reference() {
             }
             let op = op_table.lookup(&code).unwrap_or_else(|| panic!("missing op {:04x}", code));
             assert_eq!(op.len as u64, info["length"].as_u64().unwrap(), "length of op {:04x}", code);
+            // the reference says 16 for BIT n,(HL), but it never writes back so it only takes 12
+            let is_bit_hl = (0xCB40..0xCB80).contains(&code) && code & 0x7 == 6;
+            let cycles = if is_bit_hl { 12 } else { info["cycles"][0].as_u64().unwrap() };
+            assert_eq!(op.cycles as u64, cycles, "cycles of op {:04x}", code);
         }
+    }
+}
+
+#[test]
+fn test_untaken_branches_are_cheaper() {
+    // with the zero flag clear: JR Z, JP Z, CALL Z and RET Z all fall through
+    for (code, expected) in [(0x28, 8), (0xCA, 12), (0xCC, 12), (0xC8, 8)] {
+        let mut gb: GBState = GBState::make_test_context(&vec![code, 0x00, 0x00]);
+        gb.execute();
+        assert_eq!(gb.clock, expected, "cycles of untaken op {:02x}", code);
     }
 }
 
@@ -835,7 +875,7 @@ pub fn make_op_table() -> OpTable {
 
     op_table.add_op(0xF3,1,4,DisableInterrupts());
     op_table.add_op(0xFB,1,4,EnableInterrupts());
-    op_table.add_op(0x76,1,16, Halt());
+    op_table.add_op(0x76,1,4, Halt());
 
     op_table.add_op(0x03,1,8,Math16u(Inc16(BC)));
     op_table.add_op(0x13,1,8,Math16u(Inc16(DE)));
@@ -956,17 +996,17 @@ pub fn make_op_table() -> OpTable {
     op_table.add_op(0xFE,2,8,Compare(DstR8(A), Im8()));
 
 
-    op_table.add_op(0xC2,3,12,Jump(AbsoluteCond(NotZero(), AddrSrc::Imu16())));
-    op_table.add_op(0xD2,3,12,Jump(AbsoluteCond(NotCarry(), AddrSrc::Imu16())));
-    op_table.add_op(0xC3,3,12,Jump(Absolute(AddrSrc::Imu16())));
+    op_table.add_op(0xC2,3,16,Jump(AbsoluteCond(NotZero(), AddrSrc::Imu16())));
+    op_table.add_op(0xD2,3,16,Jump(AbsoluteCond(NotCarry(), AddrSrc::Imu16())));
+    op_table.add_op(0xC3,3,16,Jump(Absolute(AddrSrc::Imu16())));
     op_table.add_op(0x20,2,12,Jump(RelativeCond(NotZero(), Im8())));
     op_table.add_op(0x30,2,12,Jump(RelativeCond(NotCarry(), Im8())));
     op_table.add_op(0x18,2,12,Jump(Relative(Im8())));
     op_table.add_op(0x28,2,12,Jump(RelativeCond(Zero(), Im8())));
-    op_table.add_op(0x38,2,8, Jump(RelativeCond(Carry(), Im8())));
+    op_table.add_op(0x38,2,12,Jump(RelativeCond(Carry(), Im8())));
     op_table.add_op(0xE9,1,4, Jump(Absolute(AddrSrc::Src16(HL))));
-    op_table.add_op(0xCA,3,12,Jump(AbsoluteCond(Zero(), AddrSrc::Imu16())));
-    op_table.add_op(0xDA,3,12,Jump(AbsoluteCond(Carry(), AddrSrc::Imu16())));
+    op_table.add_op(0xCA,3,16,Jump(AbsoluteCond(Zero(), AddrSrc::Imu16())));
+    op_table.add_op(0xDA,3,16,Jump(AbsoluteCond(Carry(), AddrSrc::Imu16())));
 
     op_table.add_op(0x07,1,4,BitOp(RLCA()));
     op_table.add_op(0x0F,1,4,BitOp(RRCA()));
@@ -1005,9 +1045,9 @@ pub fn make_op_table() -> OpTable {
     op_table.bitop(0xCB_36,SWAP(AddrDst(HL)));
     op_table.bitop(0xCB_37,SWAP(DstR8(A)));
     for j in 0..8 {
-        op_table.add_op(0xCB_46 + (j*8),2,12,BitOp(BIT(j as u8, AddrDst(HL))));
-        op_table.add_op(0xCB_86 + (j*8),2,12,BitOp(RES(j as u8, AddrDst(HL))));
-        op_table.add_op(0xCB_C6 + (j*8),2,12,BitOp(SET(j as u8, AddrDst(HL))));
+        op_table.bitop( 0xCB_46 + (j*8), BIT(j as u8, AddrDst(HL)));
+        op_table.bitop( 0xCB_86 + (j*8), RES(j as u8, AddrDst(HL)));
+        op_table.bitop( 0xCB_C6 + (j*8), SET(j as u8, AddrDst(HL)));
         op_table.bitop( 0xCB_47 + (j*8), BIT(j as u8, DstR8(A)));
         op_table.bitop( 0xCB_87 + (j*8), RES(j as u8, DstR8(A)));
         op_table.bitop( 0xCB_C7 + (j*8), SET(j as u8, DstR8(A)));
@@ -1050,7 +1090,7 @@ pub fn make_op_table() -> OpTable {
     op_table.add_op(0x00C1,1,12,Call(Pop(BC)));
     op_table.add_op(0x00D1,1,12,Call(Pop(DE)));
     op_table.add_op(0x00E1,1,12,Call(Pop(HL)));
-    op_table.add_op(0x00F1,1,16,Call(Pop(AF)));
+    op_table.add_op(0x00F1,1,12,Call(Pop(AF)));
 
     op_table.add_op(0x00C5,1,16,Call(Push(BC)));
     op_table.add_op(0x00D5,1,16,Call(Push(DE)));

@@ -2,6 +2,7 @@ use std::collections::HashSet;
 use crate::common::{get_bit_as_bool, MBC, MemRange, set_bit};
 use log::info;
 use std::fs;
+use crate::apu::Apu;
 use crate::hardware::{IORegister, Joypad, JoypadReadMode, LCDCRegister, STATRegister};
 
 pub struct MMU2 {
@@ -10,6 +11,7 @@ pub struct MMU2 {
     mem: Vec<u8>,
     boot_rom_enabled: bool,
     pub joypad: Joypad,
+    pub apu: Apu,
     pub lcdc:LCDCRegister,
     pub stat:STATRegister,
     pub mbc: MBC,
@@ -27,6 +29,7 @@ impl MMU2 {
             mem,
             boot_rom_enabled: false,
             joypad: Joypad::init(),
+            apu: Apu::init(),
             lcdc:LCDCRegister::init(),
             stat:STATRegister::init(),
             mbc: MBC::RomOnly(),
@@ -59,6 +62,7 @@ impl MMU2 {
             mem,
             cart_rom: rom.to_vec(),
             joypad: Joypad::init(),
+            apu: Apu::init(),
             lcdc: LCDCRegister::init(),
             stat: STATRegister::init(),
             mbc,
@@ -81,6 +85,9 @@ impl MMU2 {
     }
 
     pub fn read8(&self, addr: u16) -> u8 {
+        if Apu::handles_address(addr) {
+            return self.apu.read(addr);
+        }
         if let Some(reg) = IORegister::match_address(addr) {
             match reg {
                 IORegister::LCDC => self.lcdc.get(),
@@ -120,6 +127,10 @@ impl MMU2 {
     }
     pub fn write8(&mut self, addr: u16, val: u8) {
         self.last_write_address = addr;
+        if Apu::handles_address(addr) {
+            self.apu.write(addr, val);
+            return;
+        }
         if let Some(en) = IORegister::match_address(addr) {
             // println!("reg {:?} <- {:02x}", en, val);
             if self.debug_registers.contains(&en) {

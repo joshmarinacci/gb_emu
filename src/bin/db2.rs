@@ -14,6 +14,7 @@ use std::thread;
 use std::time::Duration;
 use serde_json::to_string;
 use structopt::StructOpt;
+use gb_emu::audio::{start_playback, ClockPacer, Pacer, SAMPLE_RATE};
 use gb_emu::common::{get_bit, get_bit_as_bool, InputEvent, JoyPadKey};
 use gb_emu::hardware::IORegister;
 use gb_emu::ops::Op;
@@ -58,12 +59,28 @@ fn main() -> Result<()>{
         }
     }
 
+    // SDL only allows one context, so the screen and the sound share it
+    let sdl = sdl2::init().expect("couldn't start SDL");
+
+    // the device has to stay alive for as long as we want sound
+    let (_audio_device, pacer) = if args.mute {
+        (None, Pacer::Clock(ClockPacer::new()))
+    } else {
+        match start_playback(&sdl) {
+            Ok((device, sink)) => (Some(device), Pacer::Audio(sink)),
+            Err(err) => {
+                println!("couldn't open the sound device, running without sound: {}", err);
+                (None, Pacer::Clock(ClockPacer::new()))
+            }
+        }
+    };
+
     let hand = thread::spawn(move || {
-        start_debugger(&mut gb, args.fastforward, to_screen, receive_cpu, !args.run).unwrap();
+        start_debugger(&mut gb, args.fastforward, to_screen, receive_cpu, !args.run, pacer).unwrap();
     });
 
     if settings.enabled {
-        let mut screen_obj = Screen::init(&settings,sss);
+        let mut screen_obj = Screen::init(&settings, sss, sdl);
         screen_obj.update_screen();
         loop {
             if !screen_obj.process_input(&to_cpu) {
@@ -83,7 +100,10 @@ fn main() -> Result<()>{
     Ok(())
 }
 
-fn start_debugger(gb: &mut GBState, fastforward: u32, to_screen: Sender<String>, receive_cpu: Receiver<InputEvent>, init_interactive: bool) -> Result<()> {
+// how often to check that we aren't running too fast, about every 2ms
+const PACE_CYCLES: u64 = 8192;
+
+fn start_debugger(gb: &mut GBState, fastforward: u32, to_screen: Sender<String>, receive_cpu: Receiver<InputEvent>, init_interactive: bool, mut pacer: Pacer) -> Result<()> {
     gb.set_pc(0x100);
     gb.mmu.write8_IO(IORegister::LCDC,0x00);
     gb.mmu.write8_IO(IORegister::STAT, 0x00);
@@ -98,6 +118,11 @@ fn start_debugger(gb: &mut GBState, fastforward: u32, to_screen: Sender<String>,
     gb.execute_n(fastforward as usize);
 
     let mut interactive = init_interactive;
+
+    if pacer.plays_audio() {
+        gb.mmu.apu.enable_output(SAMPLE_RATE);
+    }
+    let mut next_pace = gb.clock;
 
     loop {
         // println!("check for screen input");
@@ -163,7 +188,7 @@ fn start_debugger(gb: &mut GBState, fastforward: u32, to_screen: Sender<String>,
                 gb.cpu.get_sp(),
                 gb.clock,
                 gb.ppu.next_clock,
-                ((gb.clock as i32) - (gb.ppu.next_clock as i32))
+                ((gb.clock as i64) - (gb.ppu.next_clock as i64))
             ))?;
             //current instruction
             let code = gb.fetch_opcode_at(gb.get_pc());
@@ -265,6 +290,8 @@ fn start_debugger(gb: &mut GBState, fastforward: u32, to_screen: Sender<String>,
                 'g' => go_until(gb, &term, &to_screen)?,
                 'r' => {
                     interactive = false;
+                    // don't play what built up while stepping
+                    gb.mmu.apu.take_samples();
                     // run_until_break()
                 },
                 'V' => gb.run_to_vblank(),
@@ -274,6 +301,13 @@ fn start_debugger(gb: &mut GBState, fastforward: u32, to_screen: Sender<String>,
         } else {
             // println!("just looping");
             gb.execute_n(1);
+            if gb.clock >= next_pace {
+                next_pace = gb.clock + PACE_CYCLES;
+                match &mut pacer {
+                    Pacer::Audio(sink) => sink.push(gb.mmu.apu.take_samples()),
+                    Pacer::Clock(clock) => clock.wait(gb.clock),
+                }
+            }
         }
         if gb.ppu.entered_vram {
             to_screen.send(String::from("redraw"));
@@ -519,6 +553,9 @@ struct Cli {
     // breakpoint:u16,
     #[structopt(long)]
     screen:bool,
+    /// turn off the sound
+    #[structopt(long)]
+    mute:bool,
     #[structopt(long, default_value="100")]
     x:i32,
     #[structopt(long, default_value="100")]

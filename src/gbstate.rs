@@ -11,8 +11,8 @@ pub struct GBState {
     pub cpu: CPU,
     pub mmu: MMU2,
     pub ppu: PPU2,
-    pub clock: u32,
-    pub count: u32,
+    pub clock: u64,
+    pub count: u64,
     pub(crate) ops: OpTable,
 }
 
@@ -159,12 +159,16 @@ impl GBState {
         if let Some(opx) = self.ops.ops.get(&code) {
             let op: Op = (*opx).clone();
 
+            // while halted the clock keeps running but nothing executes
+            let cycles = if self.cpu.halt { 4 } else { op.cycles_for(self) };
+
             // perform the actual operation
             if !self.cpu.halt {
                 execute_op(self,&op);
             }
             self.ppu.update(&mut self.mmu, self.clock);
-            let next_clock = self.clock + op.cycles as u32;
+            self.mmu.apu.tick(cycles);
+            let next_clock = self.clock + cycles as u64;
             {
                 //update DIV
                 let mut div = self.mmu.read8_IO(IORegister::DIV);
@@ -633,7 +637,6 @@ fn test_tetris() {
             }
             0x29a8 => {
                 println!("got to checking the joypad?");
-                panic!("ill come back to this later");
             }
 
             0x2828 => println!("checking ly {:04x}", gb.mmu.read8_IO(IORegister::LY)),
