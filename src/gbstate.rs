@@ -167,6 +167,7 @@ impl GBState {
                 execute_op(self,&op);
             }
             self.ppu.update(&mut self.mmu, self.clock);
+            self.mmu.apu.tick(cycles);
             let next_clock = self.clock + cycles as u64;
             {
                 //update DIV

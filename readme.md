@@ -15,6 +15,12 @@ To try executing one of the test roms
 cargo run --bin db2 "./resources/testroms/cpu_instrs/individual/04-op r,imm.gb"
 ```
 
+To play a game with a window and sound (add `--mute` to turn the sound off)
+
+```shell
+cargo run --release --bin db2 -- --run --screen --scale 2 ./resources/testroms/Snake.gb
+```
+
 You can run it in the debugger with --interactive. You can
 fast forward a certain number of clock cycles with --fastforward. For example, to run the hello world demo to the point where it finishes drawing do this:
 ```shell
