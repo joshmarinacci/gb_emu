@@ -353,23 +353,20 @@ fn test_cpuins() {
     let mut gb =
         make_core_from_rom("./resources/testroms/cpu_instrs/individual/10-bit ops.gb").unwrap();
 
+    // the test rom prints its result to the screen, then jumps to itself forever
+    let max_count = 30_000_000;
     loop {
-        println!("PC {:04x}", gb.cpu.get_pc());
         let prev_pc = gb.cpu.get_pc();
         gb.execute();
-        // op.execute(&mut gb);
         if gb.cpu.get_pc() == prev_pc {
-            println!("stuck in an infinite loop. pc = {:04x}", gb.cpu.get_pc());
-            gb.dump_current_state();
-            panic!("stuck in an infinite loop");
+            break;
         }
+        assert!(gb.count < max_count, "test rom did not finish");
     }
-    // let goal = 7;
-    // println!(
-    //     "hopefully we reached count = {}  really = {} ",
-    //     goal, gb.count
-    // );
-    // assert_eq!(gb.count >= goal, true);
+
+    // the rom's font uses ASCII codes as tile ids, so the tilemap can be read as text
+    let screen = String::from_utf8_lossy(gb.mmu.borrow_slice(0x9800, 0x9C00));
+    assert!(screen.contains("Passed"), "test rom reported: {}", screen);
 }
 
 #[test]
@@ -522,7 +519,7 @@ fn test_bootrom() {
 #[test]
 fn test_tetris() {
     let op_table = make_op_table();
-    let pth = Path::new("./resources/testroms/tetris.gb");
+    let pth = Path::new("./Tetris.gb");
     let data: Vec<u8> = fs::read(pth).unwrap();
 
     let mut gb = GBState {
@@ -665,9 +662,9 @@ fn test_tetris() {
 #[test]
 fn read_n_right_test() {
     let mut mmu: MMU2 = MMU2::init_empty(0x66);
-    assert_eq!(mmu.read8(0x142), 0x66);
-    mmu.write8(0x142, 0x42);
-    assert_eq!(mmu.read8(0x142), 0x42);
+    assert_eq!(mmu.read8(0xC142), 0x66);
+    mmu.write8(0xC142, 0x42);
+    assert_eq!(mmu.read8(0xC142), 0x42);
     mmu.write8_IO(IORegister::LY, 0x85);
     assert_eq!(mmu.read8_IO(IORegister::LY), 0x85);
 }

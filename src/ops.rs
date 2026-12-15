@@ -651,9 +651,9 @@ fn op_tests() {
 
         let addr = 0x8000;
         let payload = 0x99;
-        let pc = 0x200;
+        let pc = 0xC200;
 
-        //set pc to x200
+        //set pc to xC200 (work RAM, since ROM is not writable)
         gb.set_pc(pc);
 
         //put x99 as the i8
@@ -672,7 +672,7 @@ fn op_tests() {
         //confirm x8000 now has x99 in it
         assert_eq!(gb.mmu.read8(addr), payload);
 
-        //confirm PC is now x202
+        //confirm PC is now xC202
         assert_eq!(gb.cpu.get_pc(), pc + 2);
         println!(
             "HL loaded to 0x8000 {:04x} {:02x}",
@@ -687,13 +687,13 @@ fn op_tests() {
 
 #[test]
 fn test_op_08() {
-    let rom = [0x08, 0x42, 0x00]; // LD D, 0x05
+    let rom = [0x08, 0x42, 0xC0]; // LD (0xC042), SP
     let mut gb: GBState = GBState::make_test_context(&rom.to_vec());
     gb.set_pc(0);
     gb.cpu.real_set_sp(0x66);
-    assert_eq!(gb.mmu.read8(0x42),0xD3);
+    assert_eq!(gb.mmu.read8(0xC042),0xD3);
     gb.execute();
-    assert_eq!(gb.mmu.read8(0x42),0x66);
+    assert_eq!(gb.mmu.read8(0xC042),0x66);
 
 }
 
