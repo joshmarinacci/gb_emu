@@ -15,14 +15,14 @@ pub struct SSS {
 }
 pub struct PPU2 {
     pub sss: Arc<Mutex<SSS>>,
-    pub next_clock:u32,
+    pub next_clock:u64,
     pub count:u32,
     pub entered_vram:bool,
-    last_vblank:u32,
+    last_vblank:u64,
 }
 
 impl PPU2 {
-    pub(crate) fn update(&mut self, mmu:&mut MMU2, clock: u32) {
+    pub(crate) fn update(&mut self, mmu:&mut MMU2, clock: u64) {
         self.entered_vram = false;
         if clock > self.next_clock {
             // println!("current mode {:?} lcd on = {}", mmu.stat.mode, mmu.lcdc.enabled);

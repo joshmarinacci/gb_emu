@@ -163,7 +163,7 @@ fn start_debugger(gb: &mut GBState, fastforward: u32, to_screen: Sender<String>,
                 gb.cpu.get_sp(),
                 gb.clock,
                 gb.ppu.next_clock,
-                ((gb.clock as i32) - (gb.ppu.next_clock as i32))
+                ((gb.clock as i64) - (gb.ppu.next_clock as i64))
             ))?;
             //current instruction
             let code = gb.fetch_opcode_at(gb.get_pc());
