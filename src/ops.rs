@@ -706,7 +706,25 @@ fn test_op_f8() {
     assert_eq!(gb.cpu.get_r16(HL),0);
     gb.execute();
     assert_eq!(gb.cpu.get_r16(HL),0x42);
+    assert_eq!(gb.cpu.get_pc(),2);
+}
 
+#[test]
+fn test_op_lengths_match_reference() {
+    let json = std::fs::read_to_string("./resources/opcodes.json").unwrap();
+    let reference: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let op_table = make_op_table();
+    for (group, prefix) in [("unprefixed", 0x0000), ("cbprefixed", 0xCB00)] {
+        for (code, info) in reference[group].as_object().unwrap() {
+            let code = prefix + u16::from_str_radix(code.trim_start_matches("0x"), 16).unwrap();
+            // STOP isn't implemented, and 0xCB is only a prefix
+            if code == 0x10 || code == 0xCB {
+                continue;
+            }
+            let op = op_table.lookup(&code).unwrap_or_else(|| panic!("missing op {:04x}", code));
+            assert_eq!(op.len as u64, info["length"].as_u64().unwrap(), "length of op {:04x}", code);
+        }
+    }
 }
 
 pub fn make_op_table() -> OpTable {
@@ -799,7 +817,7 @@ pub fn make_op_table() -> OpTable {
                                            // 0x36 => Some(LoadInstr(Load_addr_R2_u8(HL))),
     op_table.load8(0x36, AddrDst(HL), Im8()); // LD (HL),u8
     op_table.add_op(0x08, 3,20,Load16(Dst16::MemIm16(),Src16::SrcR16(SP)));
-    op_table.add_op(0xF8, 3,12,Load16(Dst16::DstR16(HL),Src16::SrcR16WithOffset(SP)));
+    op_table.add_op(0xF8, 2,12,Load16(Dst16::DstR16(HL),Src16::SrcR16WithOffset(SP)));
     op_table.load16(0xF9, DstR16(SP), Src16::SrcR16(HL)); // LD HL, nn
 
     op_table.load8(0x12, AddrDst(DE), SrcR8(A)); // LD L,A

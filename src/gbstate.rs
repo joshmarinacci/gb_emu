@@ -164,11 +164,13 @@ impl GBState {
                 execute_op(self,&op);
             }
             self.ppu.update(&mut self.mmu, self.clock);
+            let next_clock = self.clock + op.cycles as u32;
             {
                 //update DIV
                 let mut div = self.mmu.read8_IO(IORegister::DIV);
-                if self.count % 256 == 0 {
-                    div = div.wrapping_add(1);
+                let ticks = next_clock / 256 - self.clock / 256;
+                if ticks > 0 {
+                    div = div.wrapping_add(ticks as u8);
                     self.mmu.write8_IO_raw(IORegister::DIV,div);
                 }
             }
@@ -188,7 +190,8 @@ impl GBState {
                     // println!("timer enabled. updating with factor {}",factor);
                     let mut tima = self.mmu.read8_IO(IORegister::TIMA);
                     let mut tma = self.mmu.read8_IO(IORegister::TMA);
-                    if self.count % factor == 0 {
+                    // one instruction can span more than one tick at the fastest rate
+                    for _ in 0..(next_clock / factor - self.clock / factor) {
                         let (t2,over) = tima.overflowing_add(1);
                         if over {
                             tima = tma;
@@ -201,6 +204,12 @@ impl GBState {
                 }
             }
 
+            //a pending interrupt wakes the cpu even when IME is off
+            let pending = self.mmu.read8_IO(IORegister::IF) & self.mmu.read8_IO(IORegister::IE) & 0x1F;
+            if pending != 0 {
+                self.cpu.halt = false;
+            }
+
             //check for interrupts
             if self.cpu.IME {
                 if self.mmu.read8_IO(IORegister::IF) > 0 {
@@ -208,7 +217,7 @@ impl GBState {
                 }
             }
 
-            self.clock += op.cycles as u32;
+            self.clock = next_clock;
             self.count += 1;
         } else {
             println!("invalid op code: {:04x}", code);
@@ -348,25 +357,71 @@ pub fn make_core_from_rom(fname: &str) -> Option<GBState> {
     }
 }
 
-#[test]
-fn test_cpuins() {
-    let mut gb =
-        make_core_from_rom("./resources/testroms/cpu_instrs/individual/10-bit ops.gb").unwrap();
+#[cfg(test)]
+fn assert_test_rom_passes(name: &str) {
+    let path = format!("./resources/testroms/cpu_instrs/individual/{}.gb", name);
+    let mut gb = make_core_from_rom(&path).unwrap();
 
     // the test rom prints its result to the screen, then jumps to itself forever
     let max_count = 30_000_000;
     loop {
         let prev_pc = gb.cpu.get_pc();
+        let was_halted = gb.cpu.halt;
         gb.execute();
-        if gb.cpu.get_pc() == prev_pc {
+        if gb.cpu.get_pc() == prev_pc && !was_halted {
             break;
         }
-        assert!(gb.count < max_count, "test rom did not finish");
+        assert!(gb.count < max_count, "test rom {} did not finish", name);
     }
 
     // the rom's font uses ASCII codes as tile ids, so the tilemap can be read as text
     let screen = String::from_utf8_lossy(gb.mmu.borrow_slice(0x9800, 0x9C00));
     assert!(screen.contains("Passed"), "test rom reported: {}", screen);
+}
+
+#[test]
+fn test_cpuins() {
+    assert_test_rom_passes("10-bit ops");
+}
+
+#[test]
+fn test_interrupts_rom() {
+    assert_test_rom_passes("02-interrupts");
+}
+
+#[test]
+fn test_halt_wakes_with_interrupts_disabled() {
+    let rom = [0x76, 0x3E, 0x05]; // HALT; LD A, 0x05
+    let mut gb: GBState = GBState::make_test_context(&rom.to_vec());
+    gb.cpu.IME = false;
+    gb.mmu.write8_IO(IORegister::IE, 0x04);
+    gb.mmu.write8_IO(IORegister::IF, 0x00);
+    gb.execute();
+    gb.execute();
+    assert!(gb.cpu.halt);
+
+    gb.mmu.write8_IO(IORegister::IF, 0x04);
+    gb.execute(); // wakes up
+    assert!(!gb.cpu.halt);
+    gb.execute();
+    assert_eq!(gb.cpu.get_r8(R8::A), 0x05);
+    // the interrupt is still pending because no handler ran
+    assert!(gb.mmu.get_IO_bit(IORegister::IF, 2));
+}
+
+#[test]
+fn test_timer_counts_clock_cycles() {
+    let rom = vec![0x00; 0x200]; // NOPs, 4 cycles each
+    let mut gb: GBState = GBState::make_test_context(&rom);
+    gb.mmu.write8_IO(IORegister::TAC, 0x05); // enabled, one tick every 16 cycles
+    gb.mmu.write8_IO(IORegister::TIMA, 0);
+    gb.mmu.write8_IO_raw(IORegister::DIV, 0);
+    for _ in 0..64 {
+        gb.execute();
+    }
+    assert_eq!(gb.clock, 256);
+    assert_eq!(gb.mmu.read8_IO(IORegister::TIMA), 16);
+    assert_eq!(gb.mmu.read8_IO(IORegister::DIV), 1);
 }
 
 #[test]
